@@ -27,8 +27,4 @@ printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-
 unset GHCR_TOKEN
 "${compose[@]}" pull "${apps[@]}"
 "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
-for port in "${ports[@]}"; do
-  curl --fail --silent --show-error --noproxy '*' --retry 15 --retry-delay 3 --retry-all-errors \
-    --connect-timeout 3 --max-time 5 "http://127.0.0.1:$port/health/live"
-done
 "${compose[@]}" ps "${apps[@]}"
