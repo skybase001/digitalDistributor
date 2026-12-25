@@ -47,7 +47,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	db, err := repository.Connect(ctx, get("XY_DATABASE_URL"))
+	db, err := repository.ConnectMode(ctx, get("XY_DATABASE_URL"), get("SUPPLIER_MODE") == "mock")
 	if err != nil {
 		return dbFailure("connect XY_DATABASE_URL", err)
 	}

@@ -8,6 +8,7 @@ import (
 )
 
 type Config struct {
+	Mock           bool
 	Address        string
 	APIKey         string
 	DatabaseURL    string
@@ -31,6 +32,13 @@ func Read(get func(string) string) (Config, error) {
 	host := get("HOST")
 	if host == "" {
 		host = "127.0.0.1"
+	}
+	mode := get("SUPPLIER_MODE")
+	if mode != "" && mode != "live" && mode != "mock" {
+		return Config{}, errors.New("SUPPLIER_MODE must be live or mock")
+	}
+	if mode == "mock" {
+		return Config{Mock: true, Address: net.JoinHostPort(host, strconv.Itoa(n)), APIKey: key, DatabaseURL: get("DATABASE_URL"), CatalogEnabled: true}, nil
 	}
 	upstream := strings.TrimSpace(get("G2BULK_API_KEY"))
 	if upstream != "" && upstream == key {

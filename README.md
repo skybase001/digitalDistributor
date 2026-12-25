@@ -12,6 +12,44 @@
 
 [运行手册](docs/运行手册.md) · [OpenAPI 3.1](docs/openapi.json) · [G2Bulk 适配器](internal/supplier/g2bulk/README.md)
 
+## 离线模拟闲鱼采购
+
+在仓库根目录用 Bash 执行。首次生成独立凭证，已有 .env.mock 时跳过第一行。保留该文件以便重启后解密旧卡。模拟项目使用独立卷、镜像标签和本机端口 13000、13001、15432。
+
+```bash
+python3 deploy/scripts/mock-env.py
+set -a
+source .env.mock
+set +a
+docker compose -p dd-mock --env-file .env.mock -f deploy/compose.yaml --profile xianyu up -d --build
+curl -i http://127.0.0.1:13001/health/ready
+```
+
+两个服务的 /health/ready 均返回 204 后，在同一终端下单。重复执行 curl 可验证同单返回相同的 MOCK-CARD 虚拟卡。切换商品时换一个订单号。
+
+```bash
+item=mock_success
+order="test-$(date +%s)-$item"
+curl -sS http://127.0.0.1:13001/api/v1/xianyu/cards \
+  -H "Authorization: Bearer $XY_TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"shop_id\":\"mock-account\",\"buyer_id\":\"buyer1\",\"order_id\":\"$order\",\"item_id\":\"$item\",\"quantity\":\"1\"}"
+```
+
+| item | 预期 |
+|---|---|
+| mock_success | 成功，返回虚拟卡 |
+| mock_pending | 约 10 秒后供应商可交付，等待后台轮询后重发同一请求 |
+| mock_timeout | 模拟扣款后响应丢失，后台按原订单找回，重发同一请求取卡 |
+| mock_failed | 供应商拒单 |
+| mock_no_stock | 库存不足 |
+| mock_no_balance | 供应商下单时拒绝扣款，返回余额不足的订单错误 |
+
+模拟商品单价 1 USD。SUPPLIER_MODE=mock 时核心服务仅访问本地模拟供应商，忽略 G2Bulk 凭证。两个进程都使用 dd_mock schema，数据库账号需有建 schema 权限。PURCHASE_ENABLED 仍控制下单。未设置模式时默认 live。闲鱼进程通过 CORE_URL 调用核心，单独配置闲鱼进程无法切换核心的供应商。使用独立终端联调，结束后关闭该终端以清除导出的变量。
+
+```bash
+docker compose -p dd-mock --env-file .env.mock -f deploy/compose.yaml --profile xianyu down
+```
+
 ## Linux 本地运行
 
 在项目根目录使用 Bash，安装 Go 后执行。应用读取进程环境变量，不会自动加载 .env。

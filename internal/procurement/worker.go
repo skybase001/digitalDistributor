@@ -143,6 +143,9 @@ func (s *Service) process(ctx context.Context, j job) error {
 		if errors.Is(err, g.ErrMismatch) {
 			return s.finish(ctx, j, "MANUAL_REVIEW", "DELIVERY_MISMATCH", nil, nil)
 		}
+		if fresh && errors.Is(err, g.ErrInsufficientBalance) {
+			return s.finish(ctx, j, "FAILED", "INSUFFICIENT_BALANCE", nil, nil)
+		}
 		if fresh && (errors.Is(err, g.ErrLimit) || errors.Is(err, g.ErrNotFound) || errors.Is(err, g.ErrRejected)) {
 			return s.finish(ctx, j, "FAILED", "SUPPLIER_FAILED", nil, nil)
 		}

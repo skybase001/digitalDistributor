@@ -69,7 +69,9 @@ func (a Access) Local(id int64) string {
 func Policies(get func(string) string, cfg Config) (Access, error) {
 	a := Access{Account: get("G2BULK_ACCOUNT"), Enabled: get("PURCHASE_ENABLED") == "true", ActiveKey: get("CARD_ACTIVE_KEY")}
 	invalid := errors.New("invalid client, product, wallet or purchase configuration")
-	if a.Account == "" {
+	if cfg.Mock {
+		a.Account = "mock"
+	} else if a.Account == "" {
 		a.Account = "default"
 	}
 	if s := get("SAFETY_USD"); s != "" {
@@ -114,7 +116,8 @@ func Policies(get func(string) string, cfg Config) (Access, error) {
 	if s := get("CARD_KEYS_JSON"); s != "" && json.Unmarshal([]byte(s), &a.Keys) != nil {
 		return a, invalid
 	}
-	if a.Enabled && (cfg.DatabaseURL == "" || cfg.G2BulkKey == "" || get("CLIENTS_JSON") == "" || !strings.HasPrefix(a.Account, "USR") || len(a.Keys) == 0 || get("ACCEPT_PRICE_DRIFT") != "true") {
+	missingLive := !cfg.Mock && (cfg.G2BulkKey == "" || !strings.HasPrefix(a.Account, "USR") || get("ACCEPT_PRICE_DRIFT") != "true")
+	if a.Enabled && (cfg.DatabaseURL == "" || get("CLIENTS_JSON") == "" || len(a.Keys) == 0 || missingLive) {
 		return a, invalid
 	}
 	return a, nil

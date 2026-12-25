@@ -8,6 +8,7 @@ import (
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/scheduler"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/supplier/mock"
 	"github.com/SKYWALKER-STAR/digitalDistributor/migrations"
 	"log/slog"
 	"net/http"
@@ -42,14 +43,26 @@ func run() error {
 		return err
 	}
 	var reader api.Reader
-	upstream := g2bulk.New(cfg.G2BulkKey)
+	var upstream interface {
+		api.Reader
+		procurement.Supplier
+		VerifyAccount(context.Context, string) error
+	}
+	if cfg.Mock {
+		if cfg.DatabaseURL == "" {
+			return errors.New("mock supplier requires DATABASE_URL")
+		}
+		slog.Warn("mock supplier enabled; simulated cards only")
+	} else {
+		upstream = g2bulk.New(cfg.G2BulkKey)
+	}
 	if cfg.CatalogEnabled {
 		reader = upstream
 	}
 	var orders *procurement.Service
 	var ping func(context.Context) error
 	if cfg.DatabaseURL != "" {
-		db, err := repository.Connect(ctx, cfg.DatabaseURL)
+		db, err := repository.ConnectMode(ctx, cfg.DatabaseURL, cfg.Mock)
 		if err != nil {
 			return errors.New("database unavailable")
 		}
@@ -60,6 +73,13 @@ func run() error {
 			return errors.New("database migration failed")
 		}
 		slog.Info("database initialized")
+		if cfg.Mock {
+			upstream, err = mock.New(ctx, db)
+			if err != nil {
+				return errors.New("mock supplier initialization failed")
+			}
+			reader = upstream
+		}
 		var vault *delivery.Vault
 		if len(policy.Keys) > 0 {
 			vault, err = delivery.New(policy.ActiveKey, policy.Keys)
@@ -71,7 +91,7 @@ func run() error {
 		if err != nil {
 			return errors.New("wallet initialization failed")
 		}
-		if vault != nil && cfg.G2BulkKey != "" && policy.Account != "default" {
+		if vault != nil && (cfg.Mock || cfg.G2BulkKey != "" && policy.Account != "default") {
 			startupCtx := logging.WithID(ctx, "")
 			if err = upstream.VerifyAccount(startupCtx, policy.Account); err != nil {
 				logging.From(startupCtx).Error("supplier account verification failed; purchases and polling disabled")

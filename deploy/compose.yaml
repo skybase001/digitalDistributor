@@ -5,6 +5,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     environment:
+      SUPPLIER_MODE: ${SUPPLIER_MODE:-live}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       API_KEY: ${API_KEY:-}
@@ -23,7 +24,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${DD_API_PORT:-3000}:3000"
   xianyu:
     image: ${DD_XIANYU_IMAGE:-digitaldistributor-xianyu:local}
     profiles: ["xianyu"]
@@ -33,6 +34,7 @@ services:
       args:
         APP: xianyu
     environment:
+      SUPPLIER_MODE: ${SUPPLIER_MODE:-live}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       XY_LISTEN: "0.0.0.0:3001"
@@ -47,7 +49,7 @@ services:
       api:
         condition: service_started
     ports:
-      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:${DD_XY_PORT:-3001}:3001"
   postgres:
     image: postgres:17
     healthcheck:
@@ -60,7 +62,7 @@ services:
       POSTGRES_DB: distributor
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DD_POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 volumes:

@@ -15,14 +15,15 @@ import (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid supplier request")
-	ErrResponse    = errors.New("unexpected supplier response")
-	ErrUnavailable = errors.New("supplier unavailable")
-	ErrNotFound    = errors.New("supplier resource not found")
-	ErrRejected    = errors.New("supplier rejected request")
-	ErrUnknown     = errors.New("purchase outcome unknown")
-	ErrMismatch    = errors.New("order data mismatch")
-	ErrLimit       = errors.New("price, stock or balance outside limits")
+	ErrInvalid             = errors.New("invalid supplier request")
+	ErrResponse            = errors.New("unexpected supplier response")
+	ErrUnavailable         = errors.New("supplier unavailable")
+	ErrNotFound            = errors.New("supplier resource not found")
+	ErrRejected            = errors.New("supplier rejected request")
+	ErrUnknown             = errors.New("purchase outcome unknown")
+	ErrMismatch            = errors.New("order data mismatch")
+	ErrInsufficientBalance = errors.New("supplier balance insufficient")
+	ErrLimit               = errors.New("price, stock or balance outside limits")
 )
 
 type RateLimit struct{ Seconds int }
