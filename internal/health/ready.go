@@ -3,12 +3,14 @@ package health
 
 import (
 	"context"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"net/http"
 	"time"
 )
 
 func Wrap(next http.Handler, ping func(context.Context) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = logging.Start(w, r)
 		if r.Method == http.MethodGet && r.URL.Path == "/health/live" {
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusNoContent)
@@ -22,6 +24,7 @@ func Wrap(next http.Handler, ping func(context.Context) error) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if ping == nil || ping(ctx) != nil {
+			logging.From(ctx).Warn("readiness check failed")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

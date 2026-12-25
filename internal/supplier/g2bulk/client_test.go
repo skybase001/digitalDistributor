@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/shopspring/decimal"
 	"net/http"
 	"net/http/httptest"
@@ -162,6 +163,19 @@ func TestHistory(t *testing.T) {
 	}
 	txn, _, err := c.Transactions(t.Context(), 2, 10)
 	if err != nil || len(txn) != 1 || !txn[0].Amount.Equal(*orders[0].Total) {
+		t.Fatal(err)
+	}
+}
+
+func TestTraceHeader(t *testing.T) {
+	ctx := logging.WithID(t.Context(), "")
+	c := mock(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(logging.Header) != logging.ID(ctx) {
+			t.Error("missing trace header")
+		}
+		fmt.Fprint(w, product)
+	})
+	if _, err := c.Product(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 }

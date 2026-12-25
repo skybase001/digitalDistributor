@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"time"
 
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/config"
@@ -184,6 +185,7 @@ func (s *Service) Reveal(ctx context.Context, c config.Client, id, request strin
 	if err != nil {
 		return nil, err
 	}
+	logging.From(ctx).Info("delivery accessed", "order_id", id)
 	items := make([]Item, len(codes))
 	for i, code := range codes {
 		items[i] = Item{code}

@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/config"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
 	"github.com/gin-gonic/gin"
 	"net/http"
@@ -38,6 +39,7 @@ func submit(c *gin.Context, s *procurement.Service, in procurement.CreateOrder) 
 		storeError(c, err)
 		return
 	}
+	logging.From(ctx).Info("order accepted", "order_id", o.ID, "created", created)
 	if created {
 		timeout := time.NewTimer(2500 * time.Millisecond)
 		defer timeout.Stop()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"io"
 	"net/http"
 	"strconv"
@@ -58,7 +59,15 @@ func (c *Client) admit() error {
 	return nil
 }
 
-func (c *Client) call(ctx context.Context, path string, body []byte, idempotency string, out any) (int, error) {
+func (c *Client) call(ctx context.Context, path string, body []byte, idempotency string, out any) (code int, failure error) {
+	start := time.Now()
+	operation := "g2bulk." + strings.SplitN(strings.TrimPrefix(strings.SplitN(path, "?", 2)[0], "/"), "/", 2)[0]
+	if body != nil {
+		operation = "g2bulk.purchase"
+	} else if strings.HasSuffix(path, "/delivery") {
+		operation = "g2bulk.delivery"
+	}
+	defer func() { logging.HTTP(logging.From(ctx), start, operation, code, failure != nil) }()
 	if c.key == "" && !(body == nil && (path == "/category" || strings.HasPrefix(path, "/products"))) {
 		return 0, ErrInvalid
 	}
@@ -72,6 +81,9 @@ func (c *Client) call(ctx context.Context, path string, body []byte, idempotency
 	}
 	if c.key != "" {
 		req.Header.Set("X-API-Key", c.key)
+	}
+	if id := logging.ID(ctx); id != "" {
+		req.Header.Set(logging.Header, id)
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {

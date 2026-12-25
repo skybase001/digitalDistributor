@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/health"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/jackc/pgx/v5/pgconn"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 )
 
 func main() {
+	logging.Configure("xianyu")
 	if err := run(); err != nil {
 		slog.Error("bridge failed", "reason", err)
 		os.Exit(1)
@@ -50,15 +52,18 @@ func run() error {
 		return dbFailure("connect XY_DATABASE_URL", err)
 	}
 	defer db.Close()
+	slog.Info("database connected")
 	app, err := bridge.New(ctx, cfg, db)
 	if err != nil {
 		return dbFailure("initialize xy_requests", err)
 	}
+	slog.Info("database initialized", "item_count", len(cfg.Items))
 	addr := get("XY_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:3001"
 	}
 	srv := &http.Server{Addr: addr, Handler: health.Wrap(app, db.Ping), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	slog.Info("starting HTTP listener", "address", addr)
 	done := make(chan error, 1)
 	go func() {
 		if get("TLS_CERT") != "" || get("TLS_KEY") != "" {
@@ -71,6 +76,7 @@ func run() error {
 	case <-done:
 		return errors.New("cannot start HTTP listener: check XY_LISTEN, port availability and TLS_CERT/TLS_KEY")
 	case <-ctx.Done():
+		slog.Info("shutting down")
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if srv.Shutdown(shut) != nil {

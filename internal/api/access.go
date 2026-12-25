@@ -14,6 +14,11 @@ import (
 func authorize(c *gin.Context, a config.Access) {
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok || token == "" {
+		reason := "invalid_bearer_format"
+		if c.GetHeader("Authorization") == "" {
+			reason = "missing_authorization"
+		}
+		c.Set("auth_reason", reason)
 		fail(c, 401, "UNAUTHORIZED", "凭证无效")
 		return
 	}
@@ -36,13 +41,15 @@ func authorize(c *gin.Context, a config.Access) {
 		case "":
 			scope = ""
 		}
+		c.Set("client", who)
 		if scope != "" && !who.Can(scope) {
+			c.Set("auth_reason", "missing_scope")
 			fail(c, 403, "FORBIDDEN", "无接口权限")
 			return
 		}
-		c.Set("client", who)
 		return
 	}
+	c.Set("auth_reason", "unknown_token")
 	fail(c, 401, "UNAUTHORIZED", "凭证无效")
 }
 

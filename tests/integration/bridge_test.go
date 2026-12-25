@@ -1,9 +1,12 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,7 +20,34 @@ import (
 
 func TestBridge(t *testing.T) {
 	s, f, _ := fixture(t)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(old)
 	key := strings.Repeat("d", 32)
+	const trace = "12345678123412341234123456789abc"
+	defer func() {
+		if t.Failed() {
+			return
+		}
+		data := logs.String()
+		for _, secret := range []string{key, strings.Repeat("s", 32), "SECRET-CARD", "private-buyer", "external_order_id="} {
+			if strings.Contains(data, secret) {
+				t.Error("sensitive data in log")
+			}
+		}
+		for _, event := range []string{"core.create", "order accepted", "order completed", "xianyu.cards", "order retry scheduled"} {
+			found := false
+			for _, line := range strings.Split(data, "\n") {
+				if strings.Contains(line, event) && strings.Contains(line, trace) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("missing correlated %s", event)
+			}
+		}
+	}()
 	s.Policy.Clients[0].Digest = config.Digest(key)
 	core := httptest.NewServer(api.Build(s.Policy, f, s))
 	defer core.Close()
@@ -37,9 +67,15 @@ func TestBridge(t *testing.T) {
 		t.Helper()
 		body := fmt.Sprintf(`{"order_id":"%s","shop_id":"account","buyer_id":"%s","item_id":"SKU","quantity":"%s"}`, order, buyer, qty)
 		req := httptest.NewRequest("POST", "/api/v1/xianyu/cards", strings.NewReader(body))
+		if order == "two" && want == "pending" {
+			req.Header.Set(logging.Header, trace)
+		}
 		req.Header.Set("Authorization", "Bearer "+cfg.ShopToken)
 		resp := httptest.NewRecorder()
 		app.ServeHTTP(resp, req)
+		if id := resp.Header().Get(logging.Header); id == "" || want == "pending" && id != trace {
+			t.Fatal("missing channel trace")
+		}
 		var out struct{ Status, Content string }
 		if json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.Status != want || (out.Content != "") != (want == "success") {
 			t.Fatalf("unexpected %d %s", resp.Code, out.Status)
@@ -56,7 +92,7 @@ func TestBridge(t *testing.T) {
 		t.Fatal("duplicate purchase")
 	}
 	f.pending.Store(true)
-	call("two", "A", "1", "pending")
+	call("two", "private-buyer", "1", "pending")
 	if _, err = s.DB.Exec(ctx, "update dd_orders set due=now() where status='PENDING'"); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +105,11 @@ func TestBridge(t *testing.T) {
 			break
 		}
 	}
-	call("two", "A", "1", "success")
+	call("two", "private-buyer", "1", "success")
+	var count int
+	if err := s.DB.QueryRow(ctx, "select count(*) from dd_audit where request_id=$1 and action in ('CREATE','SUCCESS')", trace).Scan(&count); err != nil || count != 2 {
+		t.Fatal("trace not persisted across polling", err)
+	}
 	if f.calls.Load() != 2 {
 		t.Fatal("async recharged")
 	}

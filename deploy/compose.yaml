@@ -5,6 +5,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
       API_KEY: ${API_KEY:-}
       PURCHASE_ENABLED: ${PURCHASE_ENABLED:-false}
       ACCEPT_PRICE_DRIFT: ${ACCEPT_PRICE_DRIFT:-false}
@@ -31,6 +33,8 @@ services:
       args:
         APP: xianyu
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
       XY_LISTEN: "0.0.0.0:3001"
       CORE_URL: "http://api:3000"
       CORE_TOKEN: ${CORE_TOKEN:-}

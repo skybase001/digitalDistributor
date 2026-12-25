@@ -3,7 +3,8 @@ package procurement
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
+
 	"time"
 
 	g "github.com/SKYWALKER-STAR/digitalDistributor/internal/supplier/g2bulk"
@@ -23,13 +24,14 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	var j job
-	var price string
+	var price, requestID string
 	var first *time.Time
 	err := s.DB.QueryRow(ctx, `update dd_orders set lease=now()+interval '90 seconds',version=version+1
  where id=(select id from dd_orders where account=$1 and status='PENDING' and due<=now()
  and (lease is null or lease<now()) and ($2 or phase<>'NEW') order by due,id for update skip locked limit 1)
- returning id,phase,coalesce(uid,''),coalesce(txn,''),version,intent::text,qty,max_price::text,supplier_product,first_sent,created`, s.Policy.Account, s.Policy.Enabled).
-		Scan(&j.Reference, &j.phase, &j.uid, &j.txn, &j.version, &j.UUID, &j.Quantity, &price, &j.ProductID, &first, &j.created)
+ returning id,phase,coalesce(uid,''),coalesce(txn,''),version,intent::text,qty,max_price::text,supplier_product,first_sent,created,
+ coalesce((select request_id from dd_audit where order_id=dd_orders.id and action='CREATE' order by event_id limit 1),intent::text)`, s.Policy.Account, s.Policy.Enabled).
+		Scan(&j.Reference, &j.phase, &j.uid, &j.txn, &j.version, &j.UUID, &j.Quantity, &price, &j.ProductID, &first, &j.created, &requestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -42,7 +44,14 @@ func (s *Service) Step(ctx context.Context) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
-	return true, s.process(ctx, j)
+	ctx = logging.WithID(ctx, requestID)
+	log := logging.From(ctx).With("order_id", j.Reference, "phase", j.phase)
+	log.Info("processing order")
+	err = s.process(ctx, j)
+	if err != nil {
+		log.Error("order processing failed")
+	}
+	return true, err
 }
 
 func (s *Service) process(ctx context.Context, j job) error {
@@ -207,9 +216,12 @@ func (s *Service) retry(ctx context.Context, j job, cause error) error {
 	if errors.As(cause, &limit) && limit.Seconds > delay {
 		delay = limit.Seconds
 	}
-	_, err := s.DB.Exec(ctx, `update dd_orders set uid=nullif($3,''),txn=nullif($4,''),lease=null,updated=now(),
+	tag, err := s.DB.Exec(ctx, `update dd_orders set uid=nullif($3,''),txn=nullif($4,''),lease=null,updated=now(),
  due=now()+$5::int*interval '1 second',phase=case when $3<>'' then 'POLL' else phase end
  where id=$1 and version=$2 and status='PENDING'`, j.Reference, j.version, j.uid, j.txn, delay)
+	if err == nil && tag.RowsAffected() == 1 {
+		logging.From(ctx).Info("order retry scheduled", "order_id", j.Reference, "delay_seconds", delay)
+	}
 	return err
 }
 
@@ -234,11 +246,17 @@ func (s *Service) finish(ctx context.Context, j job, status, code string, total 
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `insert into dd_audit(client_id,order_id,request_id,action) select client_id,id,intent::text,status from dd_orders where id=$1`, j.Reference); err != nil {
+	if _, err = tx.Exec(ctx, `insert into dd_audit(client_id,order_id,request_id,action) select client_id,id,$2,status from dd_orders where id=$1`, j.Reference, logging.ID(ctx)); err != nil {
 		return err
 	}
-	if status == "MANUAL_REVIEW" {
-		slog.Warn("order needs review", "order", j.Reference, "reason", code)
+	if err = tx.Commit(ctx); err != nil {
+		return err
 	}
-	return tx.Commit(ctx)
+	log := logging.From(ctx).With("order_id", j.Reference, "status", status)
+	if status == "SUCCESS" {
+		log.Info("order completed")
+	} else {
+		log.Warn("order stopped", "reason", code)
+	}
+	return nil
 }

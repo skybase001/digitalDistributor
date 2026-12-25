@@ -3,7 +3,7 @@ package procurement
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"time"
 
 	g "github.com/SKYWALKER-STAR/digitalDistributor/internal/supplier/g2bulk"
@@ -43,7 +43,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				expected = expected.Neg()
 			}
 			if t.Status == "success" && (!t.After.Sub(*t.Before).Equal(expected) || t.Kind != "add_balance" && t.Kind != "charge_balance") {
-				slog.Warn("wallet entry inconsistent", "transaction", t.UID)
+				logging.From(ctx).Warn("wallet entry inconsistent")
 				if _, err = s.DB.Exec(ctx, "update dd_wallet set blocked=true,revision=revision+1 where account=$1", s.Policy.Account); err != nil {
 					return err
 				}
@@ -58,7 +58,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		return err
 	}
 	if !b.Available.IsPositive() {
-		slog.Warn("low wallet balance")
+		logging.From(ctx).Warn("low wallet balance")
 	}
 	var count int
 	var held string
@@ -68,7 +68,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		return err
 	}
 	if count > 0 || oldest != nil && time.Since(*oldest) > 10*time.Minute {
-		slog.Warn("procurement attention required", "review", count, "held_usd", held, "oldest", oldest)
+		logging.From(ctx).Warn("procurement attention required", "review", count, "held_usd", held, "oldest", oldest)
 	}
 	var mismatch bool
 	err = s.DB.QueryRow(ctx, `select exists(select 1 from dd_orders o left join dd_ledger l on o.txn=l.uid and o.account=l.account
@@ -81,7 +81,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		return err
 	}
 	if mismatch {
-		slog.Error("wallet frozen: missing or inconsistent debit")
+		logging.From(ctx).Error("wallet frozen: missing or inconsistent debit")
 		return errors.New("wallet debit mismatch")
 	}
 	return nil

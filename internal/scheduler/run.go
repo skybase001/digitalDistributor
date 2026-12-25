@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
 	"log/slog"
 	"time"
@@ -19,9 +20,9 @@ func Run(ctx context.Context, s *procurement.Service) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				child, cancel := context.WithTimeout(ctx, 50*time.Second)
+				child, cancel := context.WithTimeout(logging.WithID(ctx, ""), 50*time.Second)
 				if s.Reconcile(child) != nil && ctx.Err() == nil {
-					slog.Warn("wallet reconciliation incomplete")
+					logging.From(child).Warn("wallet reconciliation incomplete")
 				}
 				cancel()
 			}

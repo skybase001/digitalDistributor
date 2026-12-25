@@ -25,3 +25,4 @@ CREATE TABLE IF NOT EXISTS dd_audit (
  event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, client_id text NOT NULL,
  order_id text NOT NULL, request_id text NOT NULL, action text NOT NULL, at timestamptz DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS dd_create_trace ON dd_audit(order_id) WHERE action='CREATE';

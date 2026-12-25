@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/delivery"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/health"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/scheduler"
 	"github.com/SKYWALKER-STAR/digitalDistributor/migrations"
@@ -22,6 +23,7 @@ import (
 )
 
 func main() {
+	logging.Configure("api")
 	if err := run(); err != nil {
 		slog.Error("startup or shutdown failed", "reason", err)
 		os.Exit(1)
@@ -52,10 +54,12 @@ func run() error {
 			return errors.New("database unavailable")
 		}
 		defer db.Close()
+		slog.Info("database connected")
 		ping = db.Ping
 		if err = migrations.Apply(ctx, db); err != nil {
 			return errors.New("database migration failed")
 		}
+		slog.Info("database initialized")
 		var vault *delivery.Vault
 		if len(policy.Keys) > 0 {
 			vault, err = delivery.New(policy.ActiveKey, policy.Keys)
@@ -68,18 +72,19 @@ func run() error {
 			return errors.New("wallet initialization failed")
 		}
 		if vault != nil && cfg.G2BulkKey != "" && policy.Account != "default" {
-			if err = upstream.VerifyAccount(ctx, policy.Account); err != nil {
-				slog.Error("supplier account verification failed; purchases and polling disabled")
+			startupCtx := logging.WithID(ctx, "")
+			if err = upstream.VerifyAccount(startupCtx, policy.Account); err != nil {
+				logging.From(startupCtx).Error("supplier account verification failed; purchases and polling disabled")
 				orders.Policy.Enabled = false
 				reader = nil
 			} else {
 				if policy.Enabled {
-					startup, cancel := context.WithTimeout(ctx, 50*time.Second)
+					startup, cancel := context.WithTimeout(startupCtx, 50*time.Second)
 					err = orders.Reconcile(startup)
 					cancel()
 					if err != nil {
 						orders.Policy.Enabled = false
-						slog.Error("initial reconciliation failed; purchases disabled")
+						logging.From(startup).Error("initial reconciliation failed; purchases disabled")
 					}
 				}
 				child, cancel := context.WithCancel(ctx)
@@ -94,6 +99,7 @@ func run() error {
 		ping = nil
 	}
 	server := &http.Server{Addr: cfg.Address, Handler: health.Wrap(api.Build(policy, reader, orders), ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	slog.Info("starting HTTP listener", "address", cfg.Address, "purchase_enabled", orders != nil && orders.Policy.Enabled, "clients", len(policy.Clients))
 	done := make(chan error, 1)
 	cert, key := os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY")
 	go func() {
@@ -103,11 +109,12 @@ func run() error {
 			done <- server.ListenAndServe()
 		}
 	}()
-	slog.Info("starting digitalDistributor", "address", cfg.Address)
+
 	select {
-	case err := <-done:
-		return err
+	case <-done:
+		return errors.New("cannot start HTTP listener: check HOST, PORT and TLS configuration")
 	case <-ctx.Done():
+		slog.Info("shutting down")
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)

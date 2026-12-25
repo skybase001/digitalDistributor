@@ -1,18 +1,19 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"github.com/SKYWALKER-STAR/digitalDistributor/internal/config"
 	"io"
 	"net/http"
+	"time"
 
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/config"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
 	"github.com/gin-gonic/gin"
 )
 
 func fail(c *gin.Context, status int, code, message string) {
+	c.Set("error_code", code)
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}, "request_id": c.Writer.Header().Get("X-Request-Id")})
 }
 
@@ -28,13 +29,30 @@ func Build(a config.Access, reader Reader, s *procurement.Service) http.Handler 
 	r := gin.New()
 	r.RedirectTrailingSlash = false
 	r.Use(func(c *gin.Context) {
-		var id [16]byte
-		rand.Read(id[:])
-		c.Header("X-Request-Id", hex.EncodeToString(id[:]))
+		start := time.Now()
+		c.Request = logging.Start(c.Writer, c.Request)
 		c.Header("Cache-Control", "no-store")
-		authorize(c, a)
+		c.Next()
+		log := logging.From(c.Request.Context())
+		if reason := c.GetString("auth_reason"); reason != "" {
+			log = log.With("reason", reason)
+		}
+		if code := c.GetString("error_code"); code != "" {
+			log = log.With("error_code", code)
+		}
+		if who, ok := c.Get("client"); ok {
+			log = log.With("client_id", who.(config.Client).ID)
+		}
+		route := c.FullPath()
+		if route == "" {
+			route = "unmatched"
+		} else {
+			log = log.With("method", c.Request.Method)
+		}
+		logging.HTTP(log, start, route, c.Writer.Status(), false)
 	})
 	r.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) { fail(c, 500, "INTERNAL_ERROR", "服务内部错误") }))
+	r.Use(func(c *gin.Context) { authorize(c, a) })
 	r.NoRoute(func(c *gin.Context) { fail(c, 404, "NOT_FOUND", "接口不存在") })
 	v := r.Group("/api/v1")
 	registerReads(v, reader, a, s)
