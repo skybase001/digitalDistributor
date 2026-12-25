@@ -1,0 +1,9 @@
+/bin/
+/.local/
+/server
+/server.exe
+.env
+.env.*
+!.env.example
+coverage/
+*.log

@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/delivery"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/health"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/procurement"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/scheduler"
+	"github.com/SKYWALKER-STAR/digitalDistributor/migrations"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/api"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/config"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/repository"
+	"github.com/SKYWALKER-STAR/digitalDistributor/internal/supplier/g2bulk"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("startup or shutdown failed", "reason", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Read(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	policy, err := config.Policies(os.Getenv, cfg)
+	if err != nil {
+		return err
+	}
+	var reader api.Reader
+	upstream := g2bulk.New(cfg.G2BulkKey)
+	if cfg.CatalogEnabled {
+		reader = upstream
+	}
+	var orders *procurement.Service
+	var ping func(context.Context) error
+	if cfg.DatabaseURL != "" {
+		db, err := repository.Connect(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return errors.New("database unavailable")
+		}
+		defer db.Close()
+		ping = db.Ping
+		if err = migrations.Apply(ctx, db); err != nil {
+			return errors.New("database migration failed")
+		}
+		var vault *delivery.Vault
+		if len(policy.Keys) > 0 {
+			vault, err = delivery.New(policy.ActiveKey, policy.Keys)
+			if err != nil {
+				return err
+			}
+		}
+		orders, err = procurement.New(ctx, db, upstream, policy, vault)
+		if err != nil {
+			return errors.New("wallet initialization failed")
+		}
+		if vault != nil && cfg.G2BulkKey != "" && policy.Account != "default" {
+			if err = upstream.VerifyAccount(ctx, policy.Account); err != nil {
+				slog.Error("supplier account verification failed; purchases and polling disabled")
+				orders.Policy.Enabled = false
+				reader = nil
+			} else {
+				if policy.Enabled {
+					startup, cancel := context.WithTimeout(ctx, 50*time.Second)
+					err = orders.Reconcile(startup)
+					cancel()
+					if err != nil {
+						orders.Policy.Enabled = false
+						slog.Error("initial reconciliation failed; purchases disabled")
+					}
+				}
+				child, cancel := context.WithCancel(ctx)
+				done := make(chan struct{})
+				go func() { defer close(done); scheduler.Run(child, orders) }()
+				defer func() { cancel(); <-done }()
+			}
+		}
+	}
+	if policy.Enabled && (orders == nil || !orders.Policy.Enabled) {
+		// A failed account check must not look like an intentional read-only release.
+		ping = nil
+	}
+	server := &http.Server{Addr: cfg.Address, Handler: health.Wrap(api.Build(policy, reader, orders), ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	done := make(chan error, 1)
+	cert, key := os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY")
+	go func() {
+		if cert != "" || key != "" {
+			done <- server.ListenAndServeTLS(cert, key)
+		} else {
+			done <- server.ListenAndServe()
+		}
+	}()
+	slog.Info("starting digitalDistributor", "address", cfg.Address)
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdown)
+	}
+}
