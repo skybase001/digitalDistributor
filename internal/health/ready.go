@@ -9,6 +9,11 @@ import (
 
 func Wrap(next http.Handler, ping func(context.Context) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/health/live" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/health/ready" {
 			next.ServeHTTP(w, r)
 			return

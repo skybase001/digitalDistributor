@@ -23,14 +23,12 @@ grep -Fxq "$DD_API_IMAGE" <<< "$images" || { echo 'Compose is missing DD_API_IMA
 if [[ "$DEPLOY_XIANYU_ENABLED" == true ]]; then
   grep -Fxq "$DD_XIANYU_IMAGE" <<< "$images" || { echo 'Compose is missing DD_XIANYU_IMAGE' >&2; exit 1; }
 fi
-# Keep the existing database and volume. Fail before replacing containers if it is down.
-"${compose[@]}" exec -T postgres pg_isready -U distributor -d distributor </dev/null
 printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
 unset GHCR_TOKEN
 "${compose[@]}" pull "${apps[@]}"
 "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 120 "${apps[@]}"
 for port in "${ports[@]}"; do
   curl --fail --silent --show-error --noproxy '*' --retry 15 --retry-delay 3 --retry-all-errors \
-    --connect-timeout 3 --max-time 5 "http://127.0.0.1:$port/health/ready"
+    --connect-timeout 3 --max-time 5 "http://127.0.0.1:$port/health/live"
 done
 "${compose[@]}" ps "${apps[@]}"

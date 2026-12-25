@@ -1,6 +1,6 @@
 # GitHub Actions 发布与部署
 
-[CI](../.github/workflows/ci.yml) 完成测试、镜像构建和发布，再调用 [CD](../.github/workflows/cd.yml)。应用镜像统一存放在 GHCR。PostgreSQL 沿用 Compose 的官方 postgres:17 镜像。
+[CI](../.github/workflows/ci.yml) 完成测试、镜像构建和发布，再调用 [CD](../.github/workflows/cd.yml)。应用镜像统一存放在 GHCR。
 
 | 事件 | 测试与构建 | 发布 GHCR | 部署 |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | main 推送或在 main 手动运行 CI | 是 | 是 | 配置仓库变量 DEPLOY_HOST 后启用 |
 | 其他分支手动运行 CI | 是 | 否 | 否 |
 
-CI 使用 PostgreSQL 17 运行集成测试、Go 竞态检测和静态检查。容器测试使用独立项目及测试凭证，不启用上游采购。生产部署与 CI 发布按仓库串行执行。可在 GitHub 的 production 环境配置审批。
+CI 执行 Go 测试、竞态检测和静态检查。需要外部依赖的集成测试按[运行手册](运行手册.md)单独执行。容器冒烟测试仅启动 API，验证进程存活及未授权请求被拒绝。闲鱼与核查工具仍参与镜像构建和发布。生产部署与 CI 发布按仓库串行执行。可在 GitHub 的 production 环境配置审批。
 
 ## 镜像
 
@@ -27,7 +27,7 @@ CI 使用 PostgreSQL 17 运行集成测试、Go 竞态检测和静态检查。�
 | Variables | 含义 |
 |---|---|
 | DEPLOY_HOST、DEPLOY_USER、DEPLOY_PORT | Linux 主机名、SSH 用户和端口，端口默认 22 |
-| DEPLOY_COMPOSE_FILE | 目标机 Compose 绝对路径，例如 /opt/digitaldistributor/deploy/compose.yaml |
+| DEPLOY_COMPOSE_FILE | 目标机 Compose 绝对路径，例如 /opt/digitaldistributor/deploy/compose.ghcr.yaml |
 | DEPLOY_ENV_FILE | 建议明确填 /opt/digitaldistributor/.env，默认取 Compose 同目录的 .env |
 | DEPLOY_XIANYU_ENABLED | 默认 false，仅更新 API。true 同时更新闲鱼。改回 false 不会停止已有闲鱼容器，如需停用须单独执行 compose stop xianyu |
 | BASTION_HOST、BASTION_USER、BASTION_PORT | 留空 BASTION_HOST 时直连，配置后使用 ProxyJump，端口默认 22 |
@@ -42,22 +42,18 @@ CI 使用 PostgreSQL 17 运行集成测试、Go 竞态检测和静态检查。�
 
 ## 首次部署
 
-1. 将 [Compose 文件](../deploy/compose.yaml) 放在服务器，按[运行手册](运行手册.md)准备 .env。CD 不上传这些文件，不改动采购开关和密钥。已有部署保留原 Compose 项目名和卷名，避免连到新数据库。新部署可在 .env 中设置 COMPOSE_PROJECT_NAME=digitaldistributor。
-2. 仅启动数据库。示例在服务器的 /opt/digitaldistributor 下执行。闲鱼服务需要预先配置独立的 XY_DATABASE_URL 和调用方密钥。
-
-   ```bash
-   docker compose --env-file .env -f deploy/compose.yaml up -d --wait postgres
-   ```
+1. 将 [Compose 文件](../deploy/compose.ghcr.yaml) 放在服务器，按[运行手册](运行手册.md)准备 .env。CD 不上传这些文件，不改动采购开关和密钥。已有部署保留原 Compose 项目名。新部署可在 .env 中设置 COMPOSE_PROJECT_NAME=digitaldistributor。
+2. 使用仅包含 api 和可选 xianyu 的部署文件。先按运行手册配置目标机应用所需的外部连接和密钥，CD 不创建或管理依赖服务。切换文件前确认原有连接配置已写入服务器环境文件。
 3. 首次运行建议保持 PURCHASE_ENABLED=false。配置 DEPLOY_HOST，选择 Actions → CI → Run workflow → main。
-4. CD 先验证 Compose 镜像变量和数据库，再临时登录 GHCR，拉取所有选中镜像后执行 up --no-build --no-deps。核心服务启动时进行数据库迁移。CD 不重建数据库、不删除生产卷。
-5. API 和闲鱼分别通过主机回环端口 3000 和 3001 的 GET /health/ready 检查。204 表示本进程能访问数据库，503 表示不可用。它不会购买商品，也不保证闲鱼发货或上游可用性。启用采购时，启动账户校验或首次对账失败也会使 API 探针失败。
+4. CD 验证 Compose 镜像变量，再临时登录 GHCR，拉取选中镜像后执行 up --no-build --no-deps。
+5. API 和闲鱼分别通过主机回环端口 3000 和 3001 的 GET /health/live 检查。204 只说明 HTTP 进程存活。业务就绪状态可通过 /health/ready 独立监控。
 
 ## 更新与回退
 
 - Compose 或 .env 配置变化需要先同步服务器文件。脚本在部署前校验 DD_API_IMAGE 和可选的 DD_XIANYU_IMAGE 是否解析为本次发布的摘要。
-- 拉取失败时不会替换正在运行的服务。启动或就绪检查失败会令 CD 失败，不自动回退数据库。
-- 需回退时，从上一次成功运行摘要复制镜像完整引用到服务器环境变量 DD_API_IMAGE 和 DD_XIANYU_IMAGE，先确认数据库兼容性，再使用有包读取权限的 Docker 会话执行下列命令。仅启用 API 时删去 --profile xianyu 和末尾的 xianyu。
+- 拉取失败时不会替换正在运行的服务。启动或存活检查失败会令 CD 失败，不自动回滚。
+- 需回退时，从上一次成功运行摘要复制镜像完整引用到服务器环境变量 DD_API_IMAGE 和 DD_XIANYU_IMAGE，先确认运行环境兼容性，再使用有包读取权限的 Docker 会话执行下列命令。仅启用 API 时删去 --profile xianyu 和末尾的 xianyu。
 
   ```bash
-  docker compose --env-file .env -f deploy/compose.yaml --profile xianyu up -d --no-build --no-deps --pull always --wait api xianyu
+  docker compose --env-file .env -f deploy/compose.ghcr.yaml --profile xianyu up -d --no-build --no-deps --pull always --wait api xianyu
   ```

@@ -18,16 +18,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: ci-only
-          POSTGRES_DB: dd_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres -d dd_test"
-          --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,9 +35,7 @@ jobs:
           go vet ./...
           for f in deploy/scripts/*.sh; do bash -n "$f"; done
           shellcheck deploy/scripts/*.sh
-      - name: Run unit and PostgreSQL integration tests
-        env:
-          DD_TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/dd_test?sslmode=disable
+      - name: Run Go tests
         run: go test -count=1 -race -timeout=5m ./...
 
   build:
@@ -75,7 +63,7 @@ jobs:
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" .
           done
-      - name: Smoke test API and bridge with test credentials
+      - name: Smoke test standalone API
         run: bash deploy/scripts/smoke.sh
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'

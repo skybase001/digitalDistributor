@@ -1,0 +1,35 @@
+services:
+  api:
+    image: ${DD_API_IMAGE:-digitaldistributor-api:local}
+    environment:
+      API_KEY: ${API_KEY:-}
+      PURCHASE_ENABLED: ${PURCHASE_ENABLED:-false}
+      ACCEPT_PRICE_DRIFT: ${ACCEPT_PRICE_DRIFT:-false}
+      G2BULK_ACCOUNT: ${G2BULK_ACCOUNT:-}
+      CLIENTS_JSON: ${CLIENTS_JSON:-}
+      PRODUCTS_JSON: ${PRODUCTS_JSON:-}
+      CARD_ACTIVE_KEY: ${CARD_ACTIVE_KEY:-}
+      CARD_KEYS_JSON: ${CARD_KEYS_JSON:-}
+      SAFETY_USD: ${SAFETY_USD:-0}
+      G2BULK_API_KEY: ${G2BULK_API_KEY:-}
+      G2BULK_PUBLIC_CATALOG: ${G2BULK_PUBLIC_CATALOG:-false}
+      DATABASE_URL: ${DATABASE_URL:-}
+    ports:
+      - "127.0.0.1:3000:3000"
+  xianyu:
+    image: ${DD_XIANYU_IMAGE:-digitaldistributor-xianyu:local}
+    profiles: ["xianyu"]
+    environment:
+      XY_LISTEN: "0.0.0.0:3001"
+      CORE_URL: "http://api:3000"
+      CORE_TOKEN: ${CORE_TOKEN:-}
+      XY_SHOP: ${XY_SHOP:-}
+      XY_ACCOUNT: ${XY_ACCOUNT:-}
+      XY_TOKEN: ${XY_TOKEN:-}
+      XY_ITEMS_JSON: ${XY_ITEMS_JSON:-}
+      XY_DATABASE_URL: ${XY_DATABASE_URL:-}
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "127.0.0.1:3001:3001"

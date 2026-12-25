@@ -13,6 +13,7 @@ func TestReady(t *testing.T) {
 		ping func(context.Context) error
 		want int
 	}{
+		{"/health/live", func(context.Context) error { t.Fatal("liveness called dependency probe"); return nil }, 204},
 		{"/health/ready", nil, 503},
 		{"/health/ready", func(context.Context) error { return context.DeadlineExceeded }, 503},
 		{"/health/ready", func(context.Context) error { return nil }, 204},
