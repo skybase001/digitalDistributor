@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/health"
+	"github.com/jackc/pgx/v5/pgconn"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,30 +20,39 @@ import (
 )
 
 func main() {
-	if run() != nil {
-		slog.Error("bridge failed, verify database, TLS and settings")
+	if err := run(); err != nil {
+		slog.Error("bridge failed", "reason", err)
 		os.Exit(1)
 	}
 }
 func run() error {
 	get := os.Getenv
 	cfg := bridge.Settings{Shop: get("XY_SHOP"), Account: get("XY_ACCOUNT"), ShopToken: get("XY_TOKEN"), CoreURL: get("CORE_URL"), CoreToken: get("CORE_TOKEN")}
-	if err := json.Unmarshal([]byte(get("XY_ITEMS_JSON")), &cfg.Items); err != nil {
+	var issues []error
+	if raw := get("XY_ITEMS_JSON"); raw != "" {
+		if json.Unmarshal([]byte(raw), &cfg.Items) != nil {
+			issues = append(issues, errors.New("invalid XY_ITEMS_JSON: expected an object with string product_id and max_unit_price"))
+		}
+	}
+	if strings.TrimSpace(get("XY_DATABASE_URL")) == "" {
+		issues = append(issues, errors.New("missing XY_DATABASE_URL"))
+	}
+	if (get("TLS_CERT") == "") != (get("TLS_KEY") == "") {
+		issues = append(issues, errors.New("set both TLS_CERT and TLS_KEY"))
+	}
+	if err := errors.Join(append(issues, cfg.Validate())...); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if get("XY_DATABASE_URL") == "" {
-		return errors.New("missing XY_DATABASE_URL")
-	}
 	db, err := repository.Connect(ctx, get("XY_DATABASE_URL"))
 	if err != nil {
-		return err
+		return dbFailure("connect XY_DATABASE_URL", err)
 	}
 	defer db.Close()
 	app, err := bridge.New(ctx, cfg, db)
 	if err != nil {
-		return err
+		return dbFailure("initialize xy_requests", err)
 	}
 	addr := get("XY_LISTEN")
 	if addr == "" {
@@ -56,11 +68,43 @@ func run() error {
 		}
 	}()
 	select {
-	case err := <-done:
-		return err
+	case <-done:
+		return errors.New("cannot start HTTP listener: check XY_LISTEN, port availability and TLS_CERT/TLS_KEY")
 	case <-ctx.Done():
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shut)
+		if srv.Shutdown(shut) != nil {
+			return errors.New("HTTP shutdown failed")
+		}
+		return nil
 	}
+}
+
+// pgx errors can include the original connection string. Only emit known categories.
+func dbFailure(stage string, err error) error {
+	var pg *pgconn.PgError
+	var dns *net.DNSError
+	reason := "check URL, connectivity and SSL settings"
+	switch {
+	case errors.As(err, &pg):
+		switch pg.Code {
+		case "28P01", "28000":
+			reason = "authentication rejected"
+		case "3D000":
+			reason = "database does not exist"
+		case "42501":
+			reason = "insufficient database or schema privileges"
+		case "3F000":
+			reason = "no usable schema"
+		default:
+			reason = "database rejected request"
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "connection timed out"
+	case errors.As(err, &dns):
+		reason = "hostname lookup failed"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		reason = "connection refused"
+	}
+	return errors.New(stage + ": " + reason)
 }

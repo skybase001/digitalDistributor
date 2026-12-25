@@ -39,18 +39,39 @@ type Request struct {
 	Quantity string `json:"quantity"`
 }
 
-var invalid = errors.New("invalid bridge settings")
-
-func New(ctx context.Context, c Settings, db *pgxpool.Pool) (*Server, error) {
+// Validate reports field names only. Credentials must never appear in diagnostics.
+func (c Settings) Validate() error {
+	var issues []error
+	if strings.TrimSpace(c.Shop) == "" {
+		issues = append(issues, errors.New("missing XY_SHOP"))
+	}
+	if strings.TrimSpace(c.Account) == "" {
+		issues = append(issues, errors.New("missing XY_ACCOUNT"))
+	}
+	if len(c.ShopToken) < 32 {
+		issues = append(issues, errors.New("XY_TOKEN requires at least 32 bytes"))
+	}
+	if len(c.CoreToken) < 32 {
+		issues = append(issues, errors.New("CORE_TOKEN requires at least 32 bytes"))
+	}
+	if c.CoreToken != "" && c.CoreToken == c.ShopToken {
+		issues = append(issues, errors.New("XY_TOKEN and CORE_TOKEN must differ"))
+	}
+	if len(c.Items) == 0 {
+		issues = append(issues, errors.New("XY_ITEMS_JSON requires a non-empty object"))
+	}
 	u, err := url.Parse(c.CoreURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "api")) {
-		return nil, invalid
+		issues = append(issues, errors.New("CORE_URL must be an HTTPS origin or local http://api:3000, without a path"))
+	}
+	return errors.Join(issues...)
+}
+func New(ctx context.Context, c Settings, db *pgxpool.Pool) (*Server, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
 	}
 	c.CoreURL = strings.TrimRight(c.CoreURL, "/")
-	if len(c.ShopToken) < 32 || len(c.CoreToken) < 32 || c.ShopToken == c.CoreToken || c.Shop == "" || c.Account == "" || len(c.Items) == 0 {
-		return nil, invalid
-	}
-	_, err = db.Exec(ctx, `create table if not exists xy_requests(
+	_, err := db.Exec(ctx, `create table if not exists xy_requests(
  shop text not null, channel_order text not null,buyer_hash bytea not null,item text not null,
  external_id text not null unique, body bytea not null, order_id text,
  created timestamptz default now(), primary key(shop,channel_order))`)
