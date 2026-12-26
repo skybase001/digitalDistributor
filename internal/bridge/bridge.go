@@ -130,6 +130,35 @@ func (s *Server) call(ctx context.Context, operation, path string, body []byte) 
 	return out, resp.StatusCode
 }
 
+var failureMessages = map[string]string{
+	"invalid_input":          "请求体必须为单个 JSON 对象，仅接受 shop_id、order_id、item_id、buyer_id、quantity 五个字符串字段",
+	"unsupported_quantity":   "quantity 必须为字符串 1",
+	"shop_mismatch":          "shop_id 与店铺配置不匹配",
+	"invalid_identifier":     "订单、商品、买家或店铺标识为空、过长或含未替换的模板变量",
+	"item_not_mapped":        "闲鱼商品未配置映射",
+	"invalid_product_config": "商品映射或采购限价配置无效",
+	"database_error":         "订单记录写入失败，请核实后使用原单重试",
+	"order_binding_conflict": "同一订单绑定的买家或商品不一致，需人工核查",
+	"snapshot_conflict":      "订单采购参数异常，需人工核查",
+	"lookup_rejected":        "无法确认历史采购记录，请核查原单",
+	"order_response_invalid": "采购请求被拒绝或订单信息不匹配，请核查原单",
+	"order_link_failed":      "采购订单关联失败，请使用原单核查",
+	"order_link_conflict":    "采购订单关联冲突，需人工核查",
+	"unknown_order_status":   "采购状态未知，需人工核查",
+	"delivery_rejected":      "卡密领取失败，请核查原单及领取权限",
+	"invalid_delivery":       "卡密为空或数量不符，需人工核查",
+}
+var purchaseMessages = map[string]string{
+	"INSUFFICIENT_BALANCE": "采购可用余额不足",
+	"PRODUCT_UNAVAILABLE":  "商品不可用或库存不足",
+	"PRICE_LIMIT_EXCEEDED": "采购价格超过限价",
+	"SUPPLIER_FAILED":      "供应商拒绝采购",
+	"SUPPLIER_REFUNDED":    "供应商已退款",
+	"ADMISSION_TIMEOUT":    "采购前检查超时",
+	"PURCHASE_UNKNOWN":     "采购结果未知",
+	"DELIVERY_MISMATCH":    "交付信息不匹配",
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = logging.Start(w, r)
 	start := time.Now()
@@ -145,6 +174,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b["content"] = value
 		} else {
 			b["message"] = value
+			if code == 422 {
+				b["category"] = category
+				b["reason"] = reason
+			}
 		}
 		w.WriteHeader(code)
 		err := json.NewEncoder(w).Encode(b)
@@ -153,7 +186,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		logging.HTTP(log.With("outcome", status), start, "xianyu.cards", code, err != nil)
 	}
-	reject := func(category, reason string) { reply(422, "failed", "需人工核查", category, reason) }
+	reject := func(category, reason string) { reply(422, "failed", failureMessages[reason], category, reason) }
 	pending := func(reason string) { reply(200, "pending", "采购处理中", "retryable", reason) }
 	rejectCore := func(status int, reason string) {
 		log = log.With("core_status", status)
@@ -281,7 +314,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "FAILED", "MANUAL_REVIEW":
 		log = log.With("order_status", o.Status, "error_code", o.ErrorCode)
-		reject(strings.ToLower(o.Status), "order_not_successful")
+		message, known := purchaseMessages[o.ErrorCode]
+		if !known {
+			message = "采购未完成"
+		}
+		if o.Status == "MANUAL_REVIEW" {
+			message += "，需人工核查"
+		}
+		reply(422, "failed", message, strings.ToLower(o.Status), "order_not_successful")
 		return
 	case "SUCCESS":
 	// Only verified successful orders can proceed to delivery.

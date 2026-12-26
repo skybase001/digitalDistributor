@@ -76,11 +76,25 @@ func TestBridge(t *testing.T) {
 		if id := resp.Header().Get(logging.Header); id == "" || want == "pending" && id != trace {
 			t.Fatal("missing channel trace")
 		}
-		var out struct{ Status, Content string }
+		var out struct{ Status, Content, Category, Reason, Message string }
 		if json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.Status != want || (out.Content != "") != (want == "success") {
 			t.Fatalf("unexpected %d %s", resp.Code, out.Status)
 		}
+		if want == "failed" && (resp.Code != 422 || out.Category == "" || out.Reason == "" || out.Message == "" || out.Message == "需人工核查") {
+			t.Error("missing failure details")
+		}
+		if order == "over-limit" && (out.Category != "manual_review" || !strings.Contains(out.Message, "超过限价")) {
+			t.Error("missing price review details")
+		}
 	}
+	req := httptest.NewRequest("POST", "/api/v1/xianyu/cards", strings.NewReader(`{"quantity":1}`))
+	req.Header.Set("Authorization", "Bearer "+cfg.ShopToken)
+	resp := httptest.NewRecorder()
+	app.ServeHTTP(resp, req)
+	if resp.Code != 422 || !strings.Contains(resp.Body.String(), `"reason":"invalid_input"`) || !strings.Contains(resp.Body.String(), "字符串") {
+		t.Error("expected JSON type guidance")
+	}
+
 	call("one", "A", "2", "failed")
 	call("one", "A", "1", "success")
 	call("one", "B", "1", "failed")
