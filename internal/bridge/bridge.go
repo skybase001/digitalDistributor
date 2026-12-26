@@ -84,13 +84,14 @@ func New(ctx context.Context, c Settings, db *pgxpool.Pool) (*Server, error) {
 }
 
 type result struct {
-	ID       string             `json:"order_id"`
-	External string             `json:"external_order_id"`
-	Status   string             `json:"status"`
-	Product  string             `json:"product_id"`
-	Quantity int64              `json:"quantity"`
-	Delivery []procurement.Item `json:"delivery"`
-	Items    []result           `json:"items"`
+	ErrorCode string             `json:"error_code"`
+	ID        string             `json:"order_id"`
+	External  string             `json:"external_order_id"`
+	Status    string             `json:"status"`
+	Product   string             `json:"product_id"`
+	Quantity  int64              `json:"quantity"`
+	Delivery  []procurement.Item `json:"delivery"`
+	Items     []result           `json:"items"`
 }
 
 func (s *Server) call(ctx context.Context, operation, path string, body []byte) (res result, status int) {
@@ -136,7 +137,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log.Debug("channel request received")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	reply := func(code int, status, value string) {
+	reply := func(code int, status, value, category, reason string) {
+		log = log.With("category", category, "reason", reason)
 
 		b := map[string]string{"status": status}
 		if status == "success" {
@@ -147,37 +149,56 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(code)
 		err := json.NewEncoder(w).Encode(b)
 		if err != nil {
-			log = log.With("reason", "response_write_failed")
+			log = log.With("write_failed", true)
 		}
 		logging.HTTP(log.With("outcome", status), start, "xianyu.cards", code, err != nil)
 	}
-	reject := func(reason string) { log = log.With("reason", reason); reply(422, "failed", "需人工核查") }
-	pending := func() { reply(200, "pending", "采购处理中") }
+	reject := func(category, reason string) { reply(422, "failed", "需人工核查", category, reason) }
+	pending := func(reason string) { reply(200, "pending", "采购处理中", "retryable", reason) }
+	rejectCore := func(status int, reason string) {
+		log = log.With("core_status", status)
+		if status == 401 || status == 403 || status == 422 {
+			reject("config_error", reason)
+			return
+		}
+		reject("manual_review", reason)
+	}
 	if r.Method != "POST" || r.URL.Path != "/api/v1/xianyu/cards" {
-		reply(404, "failed", "接口不存在")
+		reason := "invalid_path"
+		if r.Method != "POST" {
+			reason = "invalid_method"
+		}
+		reply(404, "failed", "接口不存在", "config_error", reason)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.ShopToken)) != 1 {
-		log = log.With("reason", "invalid_xy_token")
-		reply(401, "failed", "未授权")
+		reply(401, "failed", "未授权", "config_error", "invalid_xy_token")
 		return
 	}
 	var input Request
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	d.DisallowUnknownFields()
-	if d.Decode(&input) != nil || d.Decode(new(any)) != io.EOF || input.Quantity != "1" || input.Shop != s.cfg.Account {
-		reject("invalid_input")
+	if d.Decode(&input) != nil || d.Decode(new(any)) != io.EOF {
+		reject("failed", "invalid_input")
+		return
+	}
+	if input.Quantity != "1" {
+		reject("failed", "unsupported_quantity")
+		return
+	}
+	if input.Shop != s.cfg.Account {
+		reject("config_error", "shop_mismatch")
 		return
 	}
 	for _, v := range []string{input.Order, input.Item, input.Buyer, input.Shop} {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "{}\x00") || len(v) > 128 {
-			reject("invalid_identifier")
+			reject("failed", "invalid_identifier")
 			return
 		}
 	}
 	item, ok := s.cfg.Items[input.Item]
 	if !ok {
-		reject("item_not_mapped")
+		reject("config_error", "item_not_mapped")
 		return
 	}
 	log = log.With("product_id", item.Product)
@@ -188,7 +209,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	buyer := sha256.Sum256([]byte(input.Buyer))
 	in := procurement.CreateOrder{ExternalID: external, ProductID: item.Product, Quantity: 1, MaxUnitPrice: item.Price, Currency: "USD"}
 	if !in.Valid() {
-		reject("invalid_product_config")
+		reject("config_error", "invalid_product_config")
 		return
 	}
 	body, _ := json.Marshal(in)
@@ -198,11 +219,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
  returning x.body,coalesce(x.order_id,'')`, s.cfg.Shop, input.Order, buyer[:], input.Item, external, body).Scan(&body, &id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Error("channel database write failed")
-		reject("database_error")
+		reject("retryable", "database_error")
 		return
 	}
-	if err != nil || json.Unmarshal(body, &in) != nil || in.ExternalID != external {
-		reject("snapshot_conflict")
+	if errors.Is(err, pgx.ErrNoRows) {
+		reject("manual_review", "order_binding_conflict")
+		return
+	}
+	if json.Unmarshal(body, &in) != nil || in.ExternalID != external {
+		reject("manual_review", "snapshot_conflict")
 		return
 	}
 	var o result
@@ -214,11 +239,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Look up a committed order first, including after a lost create response.
 		list, code := s.call(ctx, "core.lookup", "?external_order_id="+url.QueryEscape(external), nil)
 		if code == 0 || code == 429 || code >= 500 {
-			pending()
+			log = log.With("core_status", code)
+			pending("lookup_unavailable")
 			return
 		}
 		if code != 200 || list.Items == nil || len(list.Items) > 1 {
-			reject("lookup_rejected")
+			rejectCore(code, "lookup_rejected")
 			return
 		}
 		if len(list.Items) == 1 {
@@ -230,43 +256,55 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if status == 0 || status == 429 || status >= 500 {
-		pending()
+		log = log.With("core_status", status)
+		pending("order_unavailable")
 		return
 	}
 	if status < 200 || status > 202 || o.ID == "" || o.External != external || o.Quantity != 1 || o.Product != in.ProductID || id != "" && o.ID != id {
-		reject("order_response_invalid")
+		rejectCore(status, "order_response_invalid")
 		return
 	}
 	log = log.With("order_id", o.ID, "replay", replay)
 	tag, err := s.db.Exec(ctx, "update xy_requests set order_id=$2 where external_id=$1 and (order_id is null or order_id=$2)", external, o.ID)
-	if err != nil || tag.RowsAffected() != 1 {
+	if err != nil {
 		log.Error("channel order link failed")
-		reject("order_link_failed")
+		reject("retryable", "order_link_failed")
 		return
 	}
-	if o.Status == "PENDING" {
-		pending()
+	if tag.RowsAffected() != 1 {
+		reject("manual_review", "order_link_conflict")
 		return
 	}
-	if o.Status != "SUCCESS" {
-		reject("order_not_successful")
+	switch o.Status {
+	case "PENDING":
+		reply(200, "pending", "采购处理中", "pending", "order_pending")
+		return
+	case "FAILED", "MANUAL_REVIEW":
+		log = log.With("order_status", o.Status, "error_code", o.ErrorCode)
+		reject(strings.ToLower(o.Status), "order_not_successful")
+		return
+	case "SUCCESS":
+	// Only verified successful orders can proceed to delivery.
+	default:
+		reject("manual_review", "unknown_order_status")
 		return
 	}
 	if len(o.Delivery) == 0 {
 		delivered, code := s.call(ctx, "core.delivery", "/"+url.PathEscape(o.ID)+"/delivery", nil)
 		if code == 0 || code >= 500 || code == 429 || code == 202 {
-			pending()
+			log = log.With("core_status", code)
+			pending("delivery_unavailable")
 			return
 		}
 		if code != 200 || delivered.Status != "SUCCESS" || delivered.ID != o.ID {
-			reject("delivery_rejected")
+			rejectCore(code, "delivery_rejected")
 			return
 		}
 		o = delivered
 	}
 	if len(o.Delivery) != 1 || strings.TrimSpace(o.Delivery[0].Code) == "" {
-		reject("invalid_delivery")
+		reject("manual_review", "invalid_delivery")
 		return
 	}
-	reply(200, "success", o.Delivery[0].Code)
+	reply(200, "success", o.Delivery[0].Code, "success", "card_returned")
 }

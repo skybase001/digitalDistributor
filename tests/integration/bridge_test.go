@@ -113,6 +113,22 @@ func TestBridge(t *testing.T) {
 	if f.calls.Load() != 2 {
 		t.Fatal("async recharged")
 	}
+	f.pending.Store(false)
+	f.price.Store(2)
+	call("over-limit", "A", "1", "failed")
+	f.price.Store(0)
+	f.refund.Store(true)
+	call("refund", "A", "1", "failed")
+	for _, want := range []string{
+		`"category":"manual_review","reason":"order_binding_conflict"`,
+		`"category":"pending","reason":"order_pending"`,
+		`"order_status":"MANUAL_REVIEW","error_code":"PRICE_LIMIT_EXCEEDED","category":"manual_review"`,
+		`"order_status":"FAILED","error_code":"SUPPLIER_REFUNDED","category":"failed"`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("missing bridge diagnostic %s", want)
+		}
+	}
 }
 
 func TestStopAndReview(t *testing.T) {
