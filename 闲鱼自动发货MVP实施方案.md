@@ -31,11 +31,11 @@ sequenceDiagram
 
 ## 2. 闲鱼端配置
 
-首期一个店铺、单规格单件。店铺密钥仅供闲鱼系统访问兼容层，采购服务另配独立凭证，授予 orders:create、orders:read、delivery:read 以及允许购买的商品和限额，无需余额权限。
+一个店铺，支持单规格和多规格，每单一件。店铺密钥仅供闲鱼系统访问兼容层，采购服务另配独立凭证，授予 orders:create、orders:read、delivery:read 以及允许购买的商品和限额，无需余额权限。
 
 - 选择 API 卡券，HTTPS POST，静态请求头 `Authorization: Bearer <店铺专用密钥>`，使用 JSON 请求体。
 - 启用 `strict_response=true`，指定 `content_field=content`。配置的超时应大于兼容层同步等待时间并留足网络余量。
-- 禁用多件、多规格与未付款的触发路径。模板示例采用参考仓库中的单花括号占位符。
+- 禁用多件与未付款的触发路径。模板示例采用参考仓库中的单花括号占位符。
 
 ```json
 {
@@ -49,6 +49,35 @@ sequenceDiagram
 
 核对密钥绑定的店铺与账号标识，缺少字段、占位符未替换、数量非 1、商品未知均拒绝。order_quantity 依赖调用方读取订单详情，先在联调中核实。仅由可信闲鱼系统确认付款，普通买家不得直接调用。
 
+### 多规格单件发货
+
+同一个闲鱼商品 ID 只配置一次。单规格商品沿用原格式，多规格商品在 specs 中按闲鱼实际规格值分别设置采购商品和美元限价。以下为示例，替换商品 ID 和 SKU，核对采购白名单及限额。
+
+```bash
+export XY_ITEMS_JSON='{
+  "单规格商品ID": {"product_id":"psn_us_1","max_unit_price":"1.20"},
+  "多规格商品ID": {
+    "spec_name":"面值",
+    "specs":{
+      "300 HKD":{"sku_id":"A","product_id":"itunes_hkd_300","max_unit_price":"45"},
+      "500 HKD":{"sku_id":"B","product_id":"itunes_hkd_500","max_unit_price":"75"},
+      "1000 HKD":{"sku_id":"C","product_id":"itunes_hkd_1000","max_unit_price":"140"}
+    }
+  }
+}'
+```
+
+多规格请求示例，规格信息由调用方从已付款的订单明细获取。
+
+```json
+{"shop_id":"店铺账号","order_id":"订单号","buyer_id":"买家ID","item_id":"多规格商品ID","quantity":"1","spec_name":"面值","spec_value":"500 HKD","sku_id":"B"}
+```
+
+- 至少提供 spec_value 或 sku_id。无 SKU 时可在配置和请求中同时省略 sku_id。规格值按原文精确匹配，包括空格和大小写。spec_name 可选，配置和请求都提供时须一致。
+- 有 sku_id 时优先按它查找，未知 SKU、值冲突、缺少规格或单规格商品误传规格均返回 422，不发起采购。单个商品内各 sku_id 必须唯一。
+- 启动自动为 xy_requests 增加 spec_name、spec_value 和 sku_id 三列，旧记录默认空字符串。首次升级需要表修改权限。重试按首次绑定的规格及采购快照处理，修改规格名称、值或 SKU 前先处理在途订单。
+- 若调用方只能传 item_id，需先在调用方接入订单规格字段。延迟单继续用原单重试。
+
 ## 3. 请求转换
 
 兼容层维护以下配置，示例值仅用于测试。
@@ -56,12 +85,12 @@ sequenceDiagram
 | 输入 | 处理 | 采购字段 |
 |---|---|---|
 | shop_id、order_id | 由稳定店铺编号、零字节分隔符与原订单号生成 SHA-256 摘要，前缀 xy_。账号凭证轮换不改变编号 | external_order_id |
-| item_id | 由店铺和商品共同查表，使用采购服务商品 ID | product_id |
+| item_id | 由店铺、商品和选中规格共同查表，使用采购服务商品 ID | product_id |
 | quantity | 严格校验并转整数 | quantity |
 | 店铺商品配置 | 使用采购币种及成本上限，禁止从买家输入读取 | currency、max_unit_price |
 | buyer_id | 仅在调用侧绑定和核对领取对象 | 不传入采购服务 |
 
-兼容层首次受理时持久化店铺、闲鱼订单号、买家绑定、商品及采购参数快照，唯一键为稳定店铺编号与闲鱼订单号。拒绝同单更换买家或商品。保存返回的内部订单号，不保存明文卡密。配置修改后重试仍使用原快照。
+兼容层首次受理时持久化店铺、闲鱼订单号、买家绑定、商品及采购参数快照，唯一键为稳定店铺编号与闲鱼订单号。拒绝同单更换买家、商品或规格。保存返回的内部订单号，不保存明文卡密。配置修改后重试仍使用原快照。
 
 发送给采购服务的请求示例为 `POST /api/v1/orders`。
 

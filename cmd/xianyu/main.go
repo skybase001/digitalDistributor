@@ -32,8 +32,10 @@ func run() error {
 	cfg := bridge.Settings{Shop: get("XY_SHOP"), Account: get("XY_ACCOUNT"), ShopToken: get("XY_TOKEN"), CoreURL: get("CORE_URL"), CoreToken: get("CORE_TOKEN")}
 	var issues []error
 	if raw := get("XY_ITEMS_JSON"); raw != "" {
-		if json.Unmarshal([]byte(raw), &cfg.Items) != nil {
-			issues = append(issues, errors.New("invalid XY_ITEMS_JSON: expected an object with string product_id and max_unit_price"))
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !json.Valid([]byte(raw)) || decoder.Decode(&cfg.Items) != nil {
+			issues = append(issues, errors.New("invalid XY_ITEMS_JSON: expected item mappings with product_id and max_unit_price or specs"))
 		}
 	}
 	if strings.TrimSpace(get("XY_DATABASE_URL")) == "" {

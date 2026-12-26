@@ -23,10 +23,7 @@ import (
 
 type Settings struct {
 	Shop, Account, ShopToken, CoreURL, CoreToken string
-	Items                                        map[string]struct {
-		Product string `json:"product_id"`
-		Price   string `json:"max_unit_price"`
-	}
+	Items                                        map[string]Listing
 }
 type Server struct {
 	cfg    Settings
@@ -34,11 +31,14 @@ type Server struct {
 	client *http.Client
 }
 type Request struct {
-	Shop     string `json:"shop_id"`
-	Buyer    string `json:"buyer_id"`
-	Item     string `json:"item_id"`
-	Order    string `json:"order_id"`
-	Quantity string `json:"quantity"`
+	SpecName  string `json:"spec_name"`
+	SpecValue string `json:"spec_value"`
+	SKU       string `json:"sku_id"`
+	Shop      string `json:"shop_id"`
+	Buyer     string `json:"buyer_id"`
+	Item      string `json:"item_id"`
+	Order     string `json:"order_id"`
+	Quantity  string `json:"quantity"`
 }
 
 // Validate reports field names only. Credentials must never appear in diagnostics.
@@ -62,6 +62,9 @@ func (c Settings) Validate() error {
 	if len(c.Items) == 0 {
 		issues = append(issues, errors.New("XY_ITEMS_JSON requires a non-empty object"))
 	}
+	if err := validateListings(c.Items); err != nil {
+		issues = append(issues, err)
+	}
 	u, err := url.Parse(c.CoreURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" || u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "api")) {
 		issues = append(issues, errors.New("CORE_URL must be an HTTPS origin or local http://api:3000, without a path"))
@@ -76,7 +79,10 @@ func New(ctx context.Context, c Settings, db *pgxpool.Pool) (*Server, error) {
 	_, err := db.Exec(ctx, `create table if not exists xy_requests(
  shop text not null, channel_order text not null,buyer_hash bytea not null,item text not null,
  external_id text not null unique, body bytea not null, order_id text,
- created timestamptz default now(), primary key(shop,channel_order))`)
+ created timestamptz default now(), primary key(shop,channel_order));
+ alter table xy_requests add column if not exists spec_name text not null default '',
+ add column if not exists spec_value text not null default '',
+ add column if not exists sku_id text not null default ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +137,19 @@ func (s *Server) call(ctx context.Context, operation, path string, body []byte) 
 }
 
 var failureMessages = map[string]string{
-	"invalid_input":          "请求体必须为单个 JSON 对象，仅接受 shop_id、order_id、item_id、buyer_id、quantity 五个字符串字段",
+	"spec_required":          "多规格商品必须提供 spec_value 或 sku_id",
+	"spec_mismatch":          "规格名称或 SKU 与规格值不匹配",
+	"spec_not_mapped":        "闲鱼规格值未配置映射",
+	"sku_not_mapped":         "闲鱼 SKU 未配置映射",
+	"unexpected_spec":        "单规格商品收到规格参数，请核对商品配置",
+	"invalid_input":          "请求体必须为单个 JSON 对象，shop_id、order_id、item_id、buyer_id、quantity 及可选 spec_name、spec_value、sku_id 均为字符串",
 	"unsupported_quantity":   "quantity 必须为字符串 1",
 	"shop_mismatch":          "shop_id 与店铺配置不匹配",
 	"invalid_identifier":     "订单、商品、买家或店铺标识为空、过长或含未替换的模板变量",
 	"item_not_mapped":        "闲鱼商品未配置映射",
 	"invalid_product_config": "商品映射或采购限价配置无效",
 	"database_error":         "订单记录写入失败，请核实后使用原单重试",
-	"order_binding_conflict": "同一订单绑定的买家或商品不一致，需人工核查",
+	"order_binding_conflict": "同一订单绑定的买家、商品或规格不一致，需人工核查",
 	"snapshot_conflict":      "订单采购参数异常，需人工核查",
 	"lookup_rejected":        "无法确认历史采购记录，请核查原单",
 	"order_response_invalid": "采购请求被拒绝或订单信息不匹配，请核查原单",
@@ -224,32 +235,34 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, v := range []string{input.Order, input.Item, input.Buyer, input.Shop} {
-		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "{}\x00") || len(v) > 128 {
+		if !validLabel(v) {
 			reject("failed", "invalid_identifier")
 			return
 		}
 	}
-	item, ok := s.cfg.Items[input.Item]
+	listing, ok := s.cfg.Items[input.Item]
 	if !ok {
 		reject("config_error", "item_not_mapped")
 		return
 	}
-	log = log.With("product_id", item.Product)
+	item, value, reason := listing.resolve(input)
+	if reason != "" {
+		reject("config_error", reason)
+		return
+	}
+	log = log.With("configured_product_id", item.Product, "spec_name", listing.SpecName, "spec_value", value, "sku_id", item.SKU)
 	log.Debug("item mapped")
 	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
 	defer cancel()
 	external := fmt.Sprintf("xy_%x", sha256.Sum256([]byte(s.cfg.Shop+"\x00"+input.Order)))
 	buyer := sha256.Sum256([]byte(input.Buyer))
-	in := procurement.CreateOrder{ExternalID: external, ProductID: item.Product, Quantity: 1, MaxUnitPrice: item.Price, Currency: "USD"}
-	if !in.Valid() {
-		reject("config_error", "invalid_product_config")
-		return
-	}
+	in := item.Offer.order(external)
 	body, _ := json.Marshal(in)
 	var id string
-	err := s.db.QueryRow(ctx, `insert into xy_requests as x(shop,channel_order,buyer_hash,item,external_id,body) values($1,$2,$3,$4,$5,$6)
+	err := s.db.QueryRow(ctx, `insert into xy_requests as x(shop,channel_order,buyer_hash,item,external_id,body,spec_name,spec_value,sku_id) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
  on conflict(shop,channel_order) do update set shop=x.shop where x.buyer_hash=excluded.buyer_hash and x.item=excluded.item
- returning x.body,coalesce(x.order_id,'')`, s.cfg.Shop, input.Order, buyer[:], input.Item, external, body).Scan(&body, &id)
+ and x.spec_name=excluded.spec_name and x.spec_value=excluded.spec_value and x.sku_id=excluded.sku_id
+ returning x.body,coalesce(x.order_id,'')`, s.cfg.Shop, input.Order, buyer[:], input.Item, external, body, listing.SpecName, value, item.SKU).Scan(&body, &id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Error("channel database write failed")
 		reject("retryable", "database_error")
@@ -263,6 +276,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject("manual_review", "snapshot_conflict")
 		return
 	}
+	log = log.With("product_id", in.ProductID)
 	var o result
 	var status int
 	replay := id != ""
