@@ -3,6 +3,8 @@ services:
     image: ${DD_API_IMAGE:-digitaldistributor-api:local}
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_OUTPUT: ${LOG_OUTPUT:-stdout}
+      LOG_FILE: ${LOG_FILE:-}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       API_KEY: ${API_KEY:-}
       PURCHASE_ENABLED: ${PURCHASE_ENABLED:-false}
@@ -23,6 +25,8 @@ services:
     profiles: ["xianyu"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_OUTPUT: ${LOG_OUTPUT:-stdout}
+      LOG_FILE: ${LOG_FILE:-}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       XY_LISTEN: "0.0.0.0:3001"
       CORE_URL: "http://api:3000"

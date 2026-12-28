@@ -10,19 +10,44 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 )
 
 func Configure(service string) {
-	log, err := newLogger(os.Stdout, service, os.Getenv("LOG_LEVEL"), os.Getenv("LOG_FORMAT"))
+	w, err := destination(service, os.Getenv("LOG_OUTPUT"), os.Getenv("LOG_FILE"))
+	if err != nil {
+		slog.Error("cannot configure log output", "reason", err)
+		os.Exit(1)
+	}
+	log, err := newLogger(w, service, os.Getenv("LOG_LEVEL"), os.Getenv("LOG_FORMAT"))
 	if err != nil {
 		slog.Error("invalid logging configuration", "reason", err)
 		os.Exit(1)
 	}
 	slog.SetDefault(log)
 	log.Info("starting")
+}
+
+// The process owns the selected output for its entire lifetime.
+func destination(service, output, path string) (*os.File, error) {
+	switch strings.ToLower(output) {
+	case "", "stdout":
+		return os.Stdout, nil
+	case "file":
+		if strings.TrimSpace(path) == "" {
+			return nil, errors.New("LOG_FILE is required for file output")
+		}
+		path = strings.ReplaceAll(path, "{service}", service)
+		if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+			return nil, err
+		}
+		return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	default:
+		return nil, errors.New("LOG_OUTPUT must be stdout or file")
+	}
 }
 
 func newLogger(w io.Writer, service, level, format string) (*slog.Logger, error) {

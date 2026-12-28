@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -38,5 +40,24 @@ func TestIDs(t *testing.T) {
 		if !valid.MatchString(got) || got != ID(r.Context()) || (got == value) != (value == id) {
 			t.Fatal("invalid correlation")
 		}
+	}
+}
+
+func TestFileDestinationAppendsAcrossStarts(t *testing.T) {
+	dir := t.TempDir()
+	for _, msg := range []string{"first", "second"} {
+		f, err := destination("api", "file", filepath.Join(dir, "logs", "{service}.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(msg + "\n")
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "logs", "api.log"))
+	if err != nil || string(data) != "first\nsecond\n" {
+		t.Fatalf("%q: %v", data, err)
 	}
 }
