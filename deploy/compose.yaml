@@ -20,6 +20,8 @@ services:
       CARD_KEYS_JSON: ${CARD_KEYS_JSON:-}
       SAFETY_USD: ${SAFETY_USD:-0}
       G2BULK_API_KEY: ${G2BULK_API_KEY:-}
+      G2BULK_CALLBACK_URL: ${G2BULK_CALLBACK_URL:-}
+      G2BULK_WEBHOOK_SECRET: ${G2BULK_WEBHOOK_SECRET:-}
       G2BULK_PUBLIC_CATALOG: ${G2BULK_PUBLIC_CATALOG:-false}
       DATABASE_URL: postgres://distributor:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/distributor?sslmode=disable
     depends_on:
@@ -47,6 +49,8 @@ services:
       XY_SHOP: ${XY_SHOP:-}
       XY_ACCOUNT: ${XY_ACCOUNT:-}
       XY_TOKEN: ${XY_TOKEN:-}
+      XY_DELIVERY_URL: ${XY_DELIVERY_URL:-}
+      XY_DELIVERY_TOKEN: ${XY_DELIVERY_TOKEN:-}
       XY_ITEMS_JSON: ${XY_ITEMS_JSON:-}
       XY_DATABASE_URL: ${XY_DATABASE_URL:-}
     depends_on:

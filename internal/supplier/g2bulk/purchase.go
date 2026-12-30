@@ -56,7 +56,8 @@ func (c *Client) Purchase(ctx context.Context, in Intent) (Result, error) {
 	body, err := json.Marshal(struct {
 		Quantity    int64  `json:"quantity"`
 		Description string `json:"description"`
-	}{in.Quantity, in.Reference})
+		CallbackURL string `json:"callback_url,omitempty"`
+	}{in.Quantity, in.Reference, c.CallbackURL})
 	if err != nil || !withinWindow(in.FirstAttempt) {
 		return Result{}, ErrInvalid
 	}

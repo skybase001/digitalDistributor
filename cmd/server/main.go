@@ -48,13 +48,21 @@ func run() error {
 		procurement.Supplier
 		VerifyAccount(context.Context, string) error
 	}
+	hook, err := g2bulk.NewWebhook(os.Getenv("G2BULK_CALLBACK_URL"), os.Getenv("G2BULK_WEBHOOK_SECRET"))
+	if err != nil {
+		return err
+	}
 	if cfg.Mock {
 		if cfg.DatabaseURL == "" {
 			return errors.New("mock supplier requires DATABASE_URL")
 		}
 		slog.Warn("mock supplier enabled; simulated cards only")
 	} else {
-		upstream = g2bulk.New(cfg.G2BulkKey)
+		client := g2bulk.New(cfg.G2BulkKey)
+		if hook != nil {
+			client.CallbackURL = hook.URL
+		}
+		upstream = client
 	}
 	if cfg.CatalogEnabled {
 		reader = upstream
@@ -118,7 +126,26 @@ func run() error {
 		// A failed account check must not look like an intentional read-only release.
 		ping = nil
 	}
-	server := &http.Server{Addr: cfg.Address, Handler: health.Wrap(api.Build(policy, reader, orders), ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	var handler http.Handler = health.Wrap(api.Build(policy, reader, orders), ping)
+	if hook != nil {
+		if orders == nil {
+			return errors.New("G2Bulk webhook requires order storage")
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /webhooks/g2bulk", hook.Handler(func(ctx context.Context, uid string) error {
+			_, err := orders.DB.Exec(ctx, "update dd_orders set due=now() where account=$1 and uid=$2 and status='PENDING' and phase='POLL' and due>now()", policy.Account, uid)
+			if err == nil {
+				select {
+				case orders.Wake <- struct{}{}:
+				default:
+				}
+			}
+			return err
+		}))
+		mux.Handle("/", handler)
+		handler = mux
+	}
+	server := &http.Server{Addr: cfg.Address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	slog.Info("starting HTTP listener", "address", cfg.Address, "purchase_enabled", orders != nil && orders.Policy.Enabled, "clients", len(policy.Clients))
 	done := make(chan error, 1)
 	cert, key := os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY")

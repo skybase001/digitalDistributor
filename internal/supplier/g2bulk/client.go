@@ -31,6 +31,7 @@ type RateLimit struct{ Seconds int }
 func (*RateLimit) Error() string { return "supplier rate limited" }
 
 type Client struct {
+	CallbackURL   string
 	key, base     string
 	http          *http.Client
 	mu            sync.Mutex

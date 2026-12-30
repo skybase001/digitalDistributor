@@ -23,6 +23,7 @@ import (
 
 type Settings struct {
 	Shop, Account, ShopToken, CoreURL, CoreToken string
+	DeliveryURL, DeliveryToken                   string
 	Items                                        map[string]Listing
 }
 type Server struct {
@@ -44,6 +45,12 @@ type Request struct {
 // Validate reports field names only. Credentials must never appear in diagnostics.
 func (c Settings) Validate() error {
 	var issues []error
+	if c.DeliveryURL != "" || c.DeliveryToken != "" {
+		u, e := url.Parse(c.DeliveryURL)
+		if e != nil || !(u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")) || u.Path != "" && u.Path != "/" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSpace(c.DeliveryToken) == "" {
+			issues = append(issues, errors.New("set XY_DELIVERY_URL to an HTTPS origin and XY_DELIVERY_TOKEN to an external delivery token"))
+		}
+	}
 	if strings.TrimSpace(c.Shop) == "" {
 		issues = append(issues, errors.New("missing XY_SHOP"))
 	}
@@ -82,7 +89,9 @@ func New(ctx context.Context, c Settings, db *pgxpool.Pool) (*Server, error) {
  created timestamptz default now(), primary key(shop,channel_order));
  alter table xy_requests add column if not exists spec_name text not null default '',
  add column if not exists spec_value text not null default '',
- add column if not exists sku_id text not null default ''`)
+ add column if not exists sku_id text not null default '',
+ add column if not exists delivery_due timestamptz;
+ create index if not exists xy_delivery_due on xy_requests(shop,delivery_due) where delivery_due is not null`)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +333,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch o.Status {
 	case "PENDING":
+		if s.cfg.DeliveryURL != "" {
+			if _, err := s.db.Exec(ctx, "update xy_requests set delivery_due=coalesce(delivery_due,now()) where external_id=$1", external); err != nil {
+				reject("retryable", "database_error")
+				return
+			}
+		}
 		reply(200, "pending", "采购处理中", "pending", "order_pending")
 		return
 	case "FAILED", "MANUAL_REVIEW":

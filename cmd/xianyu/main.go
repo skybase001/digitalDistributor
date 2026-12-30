@@ -29,7 +29,7 @@ func main() {
 }
 func run() error {
 	get := os.Getenv
-	cfg := bridge.Settings{Shop: get("XY_SHOP"), Account: get("XY_ACCOUNT"), ShopToken: get("XY_TOKEN"), CoreURL: get("CORE_URL"), CoreToken: get("CORE_TOKEN")}
+	cfg := bridge.Settings{DeliveryURL: get("XY_DELIVERY_URL"), DeliveryToken: get("XY_DELIVERY_TOKEN"), Shop: get("XY_SHOP"), Account: get("XY_ACCOUNT"), ShopToken: get("XY_TOKEN"), CoreURL: get("CORE_URL"), CoreToken: get("CORE_TOKEN")}
 	var issues []error
 	if raw := get("XY_ITEMS_JSON"); raw != "" {
 		decoder := json.NewDecoder(strings.NewReader(raw))
@@ -58,6 +58,12 @@ func run() error {
 	app, err := bridge.New(ctx, cfg, db)
 	if err != nil {
 		return dbFailure("initialize xy_requests", err)
+	}
+	if cfg.DeliveryURL != "" {
+		child, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); app.RunDeliveries(child) }()
+		defer func() { cancel(); <-done }()
 	}
 	slog.Info("database initialized", "item_count", len(cfg.Items))
 	addr := get("XY_LISTEN")

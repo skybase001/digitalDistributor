@@ -103,3 +103,20 @@ docker compose -f deploy/compose.yaml down
 | tests/integration、deploy | HTTP 集成测试和容器部署 |
 
 [架构设计](系统架构设计.md) · [接口清单](接口清单.md) · [实施任务](实施任务清单.md) · [闲鱼接入](闲鱼自动发货MVP实施方案.md)
+
+### G2Bulk 完成通知与闲鱼延迟发货
+
+这两项集成可独立启用。新购礼品卡时，核心 API 可向 G2Bulk 提交回调地址。收到通过签名校验的终态通知后，API 提前调度原供应商订单的复查。采购 worker 仍负责校验订单、取卡和保存结果。即使通知重复、早于供应商订单号落库或没有到达，已有轮询也会继续工作。供应商首次购买就返回卡密的订单也受支持。[G2Bulk 回调协议](https://g2bulk.com/docs/webhook-events/product-order-finished)
+
+| 服务 | 环境变量 | 配置 |
+|---|---|---|
+| api | `G2BULK_CALLBACK_URL` | G2Bulk 可访问的公网 HTTPS URL，例如 `https://orders.example.com/webhooks/g2bulk`。将此路径的 POST 请求反向代理到核心 API，保留原始请求体和 webhook 请求头。 |
+| api | `G2BULK_WEBHOOK_SECRET` | G2Bulk 签发的 `whsec_…` 签名密钥。服务校验签名和五分钟时间窗口，请同步主机时钟。 |
+| xianyu | `XY_DELIVERY_URL` | 闲鱼自动发货后台的 HTTPS 根地址，从 xianyu 服务可达即可。本机测试也支持环回 HTTP。 |
+| xianyu | `XY_DELIVERY_TOKEN` | 在闲鱼后台「自动发货 → 外部授权 API Token」创建，勾选 `orders:deliver`。 |
+
+每个服务的两个变量成对设置。部署前，在闲鱼后台编辑对应 API 卡券，开启「严格 JSON 解析与 pending 等待态」，发货规则保留默认的自动发货模式。重新部署 api 和 xianyu，并确认反向代理只对公网开放所需回调路径。
+
+首次请求有卡时直接交付。关联的采购单仍在处理中时，桥接层记录待交付订单并返回 pending。桥接后台检查本地采购状态，成功后使用闲鱼订单号调用 `POST /api/external/orders/{order_id}/deliver`。闲鱼再按原规则取卡。每次触发及网络重试使用相同的店铺订单幂等键和交付请求 ID。通知、轮询同时到达时也走同一条取卡和发货路径。
+
+桥接数据库初始化会给已有 `xy_requests` 增加可空的 `delivery_due` 和部分索引，无需建立任务表。旧记录默认为空，只对启用后记录为待交付的订单补触发。外部接口回复失败或要求人工核查时，在闲鱼后台「外部发货请求与待核查」检查原记录；遇到不确定结果，保留原幂等键。

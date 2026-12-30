@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/api"
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/bridge"
@@ -59,6 +61,19 @@ func TestBridge(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"SKU":{"product_id":"prod_2","max_unit_price":"6"}}`), &cfg.Items); err != nil {
 		t.Fatal(err)
 	}
+	delivered := make(chan string, 2)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if r.URL.Path != "/api/external/orders/two/deliver" || json.NewDecoder(r.Body).Decode(&payload) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		delivered <- payload["idempotency_key"]
+		json.NewEncoder(w).Encode(map[string]string{"status": "succeeded", "idempotency_key": payload["idempotency_key"], "order_id": "two"})
+	}))
+	defer receiver.Close()
+	cfg.DeliveryURL = receiver.URL
+	cfg.DeliveryToken = "test-external"
 	app, err := bridge.New(ctx, cfg, s.DB)
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +135,24 @@ func TestBridge(t *testing.T) {
 		}
 	}
 	call("two", "private-buyer", "1", "success")
+	// Start notification after procurement finished, as on restart after a short pending response.
+	var expected string
+	if err := s.DB.QueryRow(ctx, "select external_id from xy_requests where channel_order='two' and delivery_due is not null").Scan(&expected); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	dispatchDone := make(chan struct{})
+	go func() { defer close(dispatchDone); app.RunDeliveries(dispatchCtx) }()
+	defer func() { stopDispatch(); <-dispatchDone }()
+	select {
+	case got := <-delivered:
+		if got != expected {
+			t.Fatal("delivery key does not identify original order")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deferred delivery not triggered")
+	}
+
 	var count int
 	if err := s.DB.QueryRow(ctx, "select count(*) from dd_audit where request_id=$1 and action in ('CREATE','SUCCESS')", trace).Scan(&count); err != nil || count != 2 {
 		t.Fatal("trace not persisted across polling", err)
