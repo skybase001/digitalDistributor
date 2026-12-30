@@ -12,6 +12,7 @@ import (
 	"github.com/SKYWALKER-STAR/digitalDistributor/internal/logging"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -42,13 +43,18 @@ type Request struct {
 	Quantity  string `json:"quantity"`
 }
 
+func privateDeliveryHost(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsPrivate()
+}
+
 // Validate reports field names only. Credentials must never appear in diagnostics.
 func (c Settings) Validate() error {
 	var issues []error
 	if c.DeliveryURL != "" || c.DeliveryToken != "" {
 		u, e := url.Parse(c.DeliveryURL)
-		if e != nil || !(u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")) || u.Path != "" && u.Path != "/" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSpace(c.DeliveryToken) == "" {
-			issues = append(issues, errors.New("set XY_DELIVERY_URL to an HTTPS origin and XY_DELIVERY_TOKEN to an external delivery token"))
+		if e != nil || !(u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || privateDeliveryHost(u.Hostname()))) || u.Path != "" && u.Path != "/" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSpace(c.DeliveryToken) == "" {
+			issues = append(issues, errors.New("set XY_DELIVERY_URL to an HTTPS origin or a loopback/private-IP HTTP origin and XY_DELIVERY_TOKEN to an external delivery token"))
 		}
 	}
 	if strings.TrimSpace(c.Shop) == "" {

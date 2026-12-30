@@ -41,3 +41,11 @@ func TestConcurrentCompletionAndLostAckReuseKey(t *testing.T) {
 		t.Fatalf("done=%v err=%v unique=%d attempts=%d", done, err, len(received), attempts)
 	}
 }
+
+func TestPrivateDeliveryHost(t *testing.T) {
+	for host, want := range map[string]bool{"192.168.1.6": true, "172.20.0.4": true, "8.8.8.8": false, "example.com": false} {
+		if got := privateDeliveryHost(host); got != want {
+			t.Errorf("privateDeliveryHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

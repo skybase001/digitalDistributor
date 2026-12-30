@@ -112,7 +112,7 @@ docker compose -f deploy/compose.yaml down
 |---|---|---|
 | api | `G2BULK_CALLBACK_URL` | G2Bulk 可访问的公网 HTTPS URL，例如 `https://orders.example.com/webhooks/g2bulk`。将此路径的 POST 请求反向代理到核心 API，保留原始请求体和 webhook 请求头。 |
 | api | `G2BULK_WEBHOOK_SECRET` | G2Bulk 签发的 `whsec_…` 签名密钥。服务校验签名和五分钟时间窗口，请同步主机时钟。 |
-| xianyu | `XY_DELIVERY_URL` | 闲鱼自动发货后台的 HTTPS 根地址，从 xianyu 服务可达即可。本机测试也支持环回 HTTP。 |
+| xianyu | `XY_DELIVERY_URL` | 闲鱼自动发货后台的 HTTPS 根地址，从 xianyu 服务可达即可。可信内网也支持私网 IP 的 HTTP 根地址，例如 `http://192.168.1.6:8080`；本机支持环回 HTTP。HTTP 会明文传输外部发货 Token。 |
 | xianyu | `XY_DELIVERY_TOKEN` | 在闲鱼后台「自动发货 → 外部授权 API Token」创建，勾选 `orders:deliver`。 |
 
 每个服务的两个变量成对设置。部署前，在闲鱼后台编辑对应 API 卡券，开启「严格 JSON 解析与 pending 等待态」，发货规则保留默认的自动发货模式。重新部署 api 和 xianyu，并确认反向代理只对公网开放所需回调路径。
